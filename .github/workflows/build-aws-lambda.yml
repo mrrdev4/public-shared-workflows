@@ -235,7 +235,7 @@ jobs:
     name: Build Zip (Python) 🐍
     needs: [validate_inputs]
     if: ${{ inputs.deploy_type_zip && inputs.lambda_runtime == 'python' }}
-    uses: mrrdev4/public-shared-workflows/.github/workflows/build-lambda-python.yml@feature/hub-pagamentos
+    uses: mrrdev4/public-shared-workflows/.github/workflows/build-lambda-python.yml@feature/aws-lambda
     with:
       runs_on: ${{ inputs.runs_on }}
       working_directory: ${{ inputs.working_directory }}
@@ -257,7 +257,7 @@ jobs:
     name: Build Zip (Node) 🟢
     needs: [validate_inputs]
     if: ${{ inputs.deploy_type_zip && inputs.lambda_runtime == 'node' }}
-    uses: mrrdev4/public-shared-workflows/.github/workflows/build-lambda-node.yml@feature/hub-pagamentos
+    uses: mrrdev4/public-shared-workflows/.github/workflows/build-lambda-node.yml@feature/aws-lambda
     with:
       runs_on: ${{ inputs.runs_on }}
       working_directory: ${{ inputs.working_directory }}
