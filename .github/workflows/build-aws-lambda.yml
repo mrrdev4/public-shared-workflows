@@ -87,7 +87,7 @@ on:
         default: false
 
       gcp_zip_registry_repo:
-        description: "Repositório GAR formato generic para os zips. Vazio => vars.GCP_ZIP_REGISTRY_REPO"
+        description: "Repositório GAR formato generic para os zips. Vazio => vars.GCP_GENERIC_REPO"
         type: string
         required: false
         default: ""
@@ -414,7 +414,7 @@ jobs:
         env:
           V_GCP_REGISTRY_HOST: ${{ vars.GCP_REGISTRY_HOST }}
           V_GCP_PROJECT_ID: ${{ vars.GCP_PROJECT_ID }}
-          V_GCP_ZIP_REPO: ${{ vars.GCP_ZIP_REGISTRY_REPO }}
+          V_GCP_ZIP_REPO: ${{ vars.GCP_GENERIC_REPO }}
           V_GCP_WIF_PROVIDER: ${{ vars.GCP_WIF_PROVIDER }}
           V_GCP_SERVICE_ACCOUNT: ${{ vars.GCP_SERVICE_ACCOUNT }}
           IN_HOST: ${{ inputs.gcp_registry_host }}
