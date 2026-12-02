@@ -1,0 +1,412 @@
+name: Build Lambda Node 🟩
+
+on:
+  workflow_call:
+    inputs:
+      runs_on:
+        type: string
+        required: false
+        default: '["self-hosted","dev"]'
+
+      working_directory:
+        description: "Diretório do projeto"
+        type: string
+        required: false
+        default: "."
+
+      node_version:
+        type: string
+        required: false
+        default: "20"
+
+      build_command:
+        description: "Comando de build (ex: npm run build). Vazio => sem build"
+        type: string
+        required: false
+        default: ""
+
+      build_output_dir:
+        description: "Pasta com o resultado do build (ex: dist). Vazio => usa source_dirs"
+        type: string
+        required: false
+        default: ""
+
+      source_dirs:
+        description: "Pastas (separadas por espaço) copiadas para a raiz do pacote quando build_output_dir não é usado. Vazio => 'src lambda'"
+        type: string
+        required: false
+        default: ""
+
+      install_prod_deps:
+        description: "Se true, instala dependências de produção (node_modules) dentro do pacote"
+        type: boolean
+        required: false
+        default: true
+
+      zip_package_name:
+        description: "Nome do package no GAR generic. Vazio => nome do repositório GitHub"
+        type: string
+        required: false
+        default: ""
+
+      zip_wrap_dist:
+        description: "Se true, o zip contém a pasta dist/. Padrão: arquivos na raiz do zip"
+        type: boolean
+        required: false
+        default: false
+
+      gcp_zip_registry_repo:
+        description: "Repositório GAR formato generic para os zips. Vazio => vars.GCP_GENERIC_REPO"
+        type: string
+        required: false
+        default: ""
+
+      gcp_registry_host:
+        description: "Host do GAR. Vazio => vars.GCP_REGISTRY_HOST"
+        type: string
+        required: false
+        default: ""
+
+      gcp_project_id:
+        description: "Project ID do GAR. Vazio => vars.GCP_PROJECT_ID"
+        type: string
+        required: false
+        default: ""
+
+      gcp_workload_identity_provider:
+        description: "WIF provider. Vazio => vars.GCP_WIF_PROVIDER"
+        type: string
+        required: false
+        default: ""
+
+      gcp_service_account:
+        description: "Service Account para impersonar via WIF. Vazio => vars.GCP_SERVICE_ACCOUNT"
+        type: string
+        required: false
+        default: ""
+
+    outputs:
+      zip_name:
+        value: ${{ jobs.zip.outputs.zip_name }}
+      zip_version:
+        value: ${{ jobs.zip.outputs.zip_version }}
+      zip_sha256:
+        value: ${{ jobs.zip.outputs.zip_sha256 }}
+      zip_package:
+        value: ${{ jobs.zip.outputs.zip_package }}
+      zip_repo:
+        value: ${{ jobs.zip.outputs.zip_repo }}
+      zip_location:
+        value: ${{ jobs.zip.outputs.zip_location }}
+      zip_project:
+        value: ${{ jobs.zip.outputs.zip_project }}
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  zip:
+    name: Build & Push Zip 🗜️ (Node)
+    runs-on: ${{ fromJson(inputs.runs_on) }}
+
+    outputs:
+      zip_name: ${{ steps.version.outputs.zip_name }}
+      zip_version: ${{ steps.version.outputs.version }}
+      zip_sha256: ${{ steps.sha.outputs.sha256 }}
+      zip_package: ${{ steps.refs.outputs.package }}
+      zip_repo: ${{ steps.refs.outputs.repo }}
+      zip_location: ${{ steps.refs.outputs.location }}
+      zip_project: ${{ steps.refs.outputs.project }}
+
+    steps:
+      - name: Checkout 📥
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
+
+      - name: Resolve GAR (generic) 📌
+        id: refs
+        env:
+          V_GCP_REGISTRY_HOST: ${{ vars.GCP_REGISTRY_HOST }}
+          V_GCP_PROJECT_ID: ${{ vars.GCP_PROJECT_ID }}
+          V_GCP_ZIP_REPO: ${{ vars.GCP_GENERIC_REPO }}
+          V_GCP_WIF_PROVIDER: ${{ vars.GCP_WIF_PROVIDER }}
+          V_GCP_SERVICE_ACCOUNT: ${{ vars.GCP_SERVICE_ACCOUNT }}
+          IN_HOST: ${{ inputs.gcp_registry_host }}
+          IN_PROJECT: ${{ inputs.gcp_project_id }}
+          IN_REPO: ${{ inputs.gcp_zip_registry_repo }}
+          IN_WIF: ${{ inputs.gcp_workload_identity_provider }}
+          IN_SA: ${{ inputs.gcp_service_account }}
+          IN_PACKAGE: ${{ inputs.zip_package_name }}
+        run: |
+          set -euo pipefail
+
+          HOST="${IN_HOST:-${V_GCP_REGISTRY_HOST:-southamerica-east1-docker.pkg.dev}}"
+          PROJECT="${IN_PROJECT:-${V_GCP_PROJECT_ID}}"
+          REPO="${IN_REPO:-${V_GCP_ZIP_REPO}}"
+          WIF="${IN_WIF:-${V_GCP_WIF_PROVIDER}}"
+          SA="${IN_SA:-${V_GCP_SERVICE_ACCOUNT}}"
+
+          : "${PROJECT:?Defina inputs.gcp_project_id ou vars.GCP_PROJECT_ID}"
+          : "${REPO:?Defina inputs.gcp_zip_registry_repo ou vars.GCP_GENERIC_REPO (repositório formato generic)}"
+          : "${WIF:?Defina inputs.gcp_workload_identity_provider ou vars.GCP_WIF_PROVIDER}"
+          : "${SA:?Defina inputs.gcp_service_account ou vars.GCP_SERVICE_ACCOUNT}"
+
+          LOCATION="${HOST%-docker.pkg.dev}"
+
+          PACKAGE="${IN_PACKAGE:-${GITHUB_REPOSITORY##*/}}"
+          PACKAGE="$(printf '%s' "${PACKAGE}" | tr '[:upper:]' '[:lower:]' | sed -E 's#[^a-z0-9-]+#-#g; s#(^-+|-+$)##g')"
+          [[ -n "${PACKAGE}" ]] || { echo "❌ zip_package_name ficou vazio após sanitização."; exit 1; }
+
+          {
+            echo "project=${PROJECT}"
+            echo "repo=${REPO}"
+            echo "location=${LOCATION}"
+            echo "package=${PACKAGE}"
+            echo "wif=${WIF}"
+            echo "sa=${SA}"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Compute Version 🏷️
+        id: version
+        env:
+          EVENT: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          HEAD_REF: ${{ github.head_ref }}
+          PR_NUM: ${{ github.event.pull_request.number }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PACKAGE: ${{ steps.refs.outputs.package }}
+        run: |
+          set -euo pipefail
+
+          if [[ "${EVENT}" == "pull_request" ]]; then
+            BR="${HEAD_REF}"; SHA="${PR_HEAD_SHA}"; SHA7="${SHA:0:7}"
+            if [[ "${BR}" =~ ^(feature|bugfix|hotfix)/ ]]; then
+              VERSION="pr-${PR_NUM}-${SHA7}-rc"
+            else
+              VERSION="pr-${PR_NUM}-$(date -u +%d-%m-%Y)-${SHA7}"
+            fi
+          else
+            BR="${REF_NAME}"; SHA="${GITHUB_SHA}"; SHA7="${SHA:0:7}"
+            if [[ "${BR}" =~ ^(feature|bugfix|hotfix)/ ]]; then
+              VERSION="${SHA7}"
+            else
+              BR_SAFE="${BR//\//-}"; BR_SAFE="${BR_SAFE,,}"
+              VERSION="$(date -u +%d-%m-%Y)-${SHA7}-${BR_SAFE}"
+            fi
+          fi
+
+          {
+            echo "version=${VERSION}"
+            echo "zip_name=${PACKAGE}-${VERSION}.zip"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Auth to Google Cloud
+        uses: google-github-actions/auth@v3
+        with:
+          workload_identity_provider: ${{ steps.refs.outputs.wif }}
+          service_account: ${{ steps.refs.outputs.sa }}
+
+      - name: Setup gcloud
+        uses: google-github-actions/setup-gcloud@v3
+
+      - name: Check Existing Version 🔎
+        id: exists
+        env:
+          PROJECT: ${{ steps.refs.outputs.project }}
+          REPO: ${{ steps.refs.outputs.repo }}
+          LOCATION: ${{ steps.refs.outputs.location }}
+          PACKAGE: ${{ steps.refs.outputs.package }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          if gcloud artifacts versions describe "${VERSION}" \
+              --package="${PACKAGE}" --repository="${REPO}" \
+              --location="${LOCATION}" --project="${PROJECT}" >/dev/null 2>&1; then
+            echo "::notice::Versão ${VERSION} já existe no GAR. Build ignorado, será reutilizado o artefato publicado."
+            echo "found=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "found=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Setup Node 🟩
+        if: ${{ steps.exists.outputs.found != 'true' }}
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ inputs.node_version }}
+
+      - name: Install Dependencies & Build 🔧
+        if: ${{ steps.exists.outputs.found != 'true' && inputs.build_command != '' }}
+        working-directory: ${{ inputs.working_directory }}
+        env:
+          BUILD_COMMAND: ${{ inputs.build_command }}
+        run: |
+          set -euo pipefail
+
+          # Instala todas as deps (inclui dev) para conseguir buildar
+          if [[ -f pnpm-lock.yaml ]]; then
+            corepack enable && pnpm install --frozen-lockfile
+          elif [[ -f yarn.lock ]]; then
+            corepack enable && yarn install --frozen-lockfile
+          elif [[ -f package-lock.json ]]; then
+            npm ci
+          else
+            npm install
+          fi
+
+          bash -c "${BUILD_COMMAND}"
+
+      - name: Build Zip 🗜️
+        if: ${{ steps.exists.outputs.found != 'true' }}
+        working-directory: ${{ inputs.working_directory }}
+        env:
+          BUILD_OUTPUT_DIR: ${{ inputs.build_output_dir }}
+          SOURCE_DIRS: ${{ inputs.source_dirs }}
+          INSTALL_PROD: ${{ inputs.install_prod_deps }}
+          WRAP_DIST: ${{ inputs.zip_wrap_dist }}
+          ZIP_NAME: ${{ steps.version.outputs.zip_name }}
+        run: |
+          set -euo pipefail
+
+          # Input vazio sobrescreve o default do workflow, então o fallback fica aqui
+          SOURCE_DIRS="${SOURCE_DIRS:-src lambda}"
+
+          # Staging fora do workspace: build_output_dir costuma ser "dist" e não pode ser apagado
+          STAGE="${RUNNER_TEMP}/lambda-package"
+          rm -rf "${STAGE}"
+          mkdir -p "${STAGE}"
+
+          if [[ -n "${BUILD_OUTPUT_DIR}" ]]; then
+            [[ -d "${BUILD_OUTPUT_DIR}" ]] || { echo "❌ build_output_dir '${BUILD_OUTPUT_DIR}' não existe."; exit 1; }
+            echo "📁 Copiando ${BUILD_OUTPUT_DIR}/ para o pacote..."
+            rsync -a --exclude 'node_modules' --exclude '*.map' "${BUILD_OUTPUT_DIR}/" "${STAGE}/"
+          else
+            echo "📋 Copiando arquivos JS da raiz..."
+            find . -maxdepth 1 -type f \( -name "*.js" -o -name "*.mjs" -o -name "*.cjs" \) -exec cp {} "${STAGE}/" \;
+
+            for dir in ${SOURCE_DIRS}; do
+              if [[ -d "${dir}" ]]; then
+                echo "📁 Copiando conteúdo de ${dir}/ para o pacote..."
+                rsync -a --exclude 'node_modules' --exclude 'test*' --exclude '__tests__' "${dir}/" "${STAGE}/"
+              fi
+            done
+          fi
+
+          if [[ "${INSTALL_PROD}" == "true" && -f package.json ]]; then
+            echo "📦 Instalando dependências de produção no pacote..."
+            cp package.json "${STAGE}/"
+            for lock in package-lock.json yarn.lock pnpm-lock.yaml; do
+              [[ -f "${lock}" ]] && cp "${lock}" "${STAGE}/"
+            done
+
+            pushd "${STAGE}" >/dev/null
+            if [[ -f pnpm-lock.yaml ]]; then
+              corepack enable && pnpm install --prod --frozen-lockfile
+            elif [[ -f yarn.lock ]]; then
+              corepack enable && yarn install --production --frozen-lockfile
+            elif [[ -f package-lock.json ]]; then
+              npm ci --omit=dev
+            else
+              npm install --omit=dev
+            fi
+            popd >/dev/null
+          else
+            echo "ℹ️ Sem instalação de dependências de produção."
+          fi
+
+          # Zip sempre na raiz do workspace, independente do working_directory
+          ZIP_PATH="${GITHUB_WORKSPACE}/${ZIP_NAME}"
+          rm -f "${ZIP_PATH}"
+
+          if [[ "${WRAP_DIST}" == "true" ]]; then
+            WRAP="${RUNNER_TEMP}/lambda-wrap"
+            rm -rf "${WRAP}"; mkdir -p "${WRAP}"
+            mv "${STAGE}" "${WRAP}/dist"
+            (cd "${WRAP}" && zip -r -q -X "${ZIP_PATH}" dist)
+          else
+            (cd "${STAGE}" && zip -r -q -X "${ZIP_PATH}" .)
+          fi
+
+          echo "🔍 Conteúdo do zip:"
+          unzip -l "${ZIP_PATH}" | tail -n 25
+
+      - name: Push Zip to GAR (generic) ♻️
+        if: ${{ steps.exists.outputs.found != 'true' }}
+        env:
+          PROJECT: ${{ steps.refs.outputs.project }}
+          REPO: ${{ steps.refs.outputs.repo }}
+          LOCATION: ${{ steps.refs.outputs.location }}
+          PACKAGE: ${{ steps.refs.outputs.package }}
+          VERSION: ${{ steps.version.outputs.version }}
+          ZIP_NAME: ${{ steps.version.outputs.zip_name }}
+        run: |
+          set -euo pipefail
+          gcloud artifacts generic upload \
+            --source="${ZIP_NAME}" \
+            --package="${PACKAGE}" \
+            --version="${VERSION}" \
+            --repository="${REPO}" \
+            --location="${LOCATION}" \
+            --project="${PROJECT}"
+
+      - name: Download Existing Zip ⬇️
+        if: ${{ steps.exists.outputs.found == 'true' }}
+        env:
+          PROJECT: ${{ steps.refs.outputs.project }}
+          REPO: ${{ steps.refs.outputs.repo }}
+          LOCATION: ${{ steps.refs.outputs.location }}
+          PACKAGE: ${{ steps.refs.outputs.package }}
+          VERSION: ${{ steps.version.outputs.version }}
+          ZIP_NAME: ${{ steps.version.outputs.zip_name }}
+        run: |
+          set -euo pipefail
+          mkdir -p existing
+          gcloud artifacts generic download \
+            --destination=existing \
+            --name="${ZIP_NAME}" \
+            --package="${PACKAGE}" \
+            --version="${VERSION}" \
+            --repository="${REPO}" \
+            --location="${LOCATION}" \
+            --project="${PROJECT}"
+
+      - name: Compute SHA-256 🔐
+        id: sha
+        env:
+          FOUND: ${{ steps.exists.outputs.found }}
+          ZIP_NAME: ${{ steps.version.outputs.zip_name }}
+        run: |
+          set -euo pipefail
+          if [[ "${FOUND}" == "true" ]]; then
+            FILE="existing/${ZIP_NAME}"
+          else
+            FILE="${ZIP_NAME}"
+          fi
+          echo "sha256=$(sha256sum "${FILE}" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+
+      - name: Summary 📜
+        if: ${{ always() }}
+        env:
+          PROJECT: ${{ steps.refs.outputs.project }}
+          REPO: ${{ steps.refs.outputs.repo }}
+          LOCATION: ${{ steps.refs.outputs.location }}
+          PACKAGE: ${{ steps.refs.outputs.package }}
+          VERSION: ${{ steps.version.outputs.version }}
+          ZIP_NAME: ${{ steps.version.outputs.zip_name }}
+          SHA256: ${{ steps.sha.outputs.sha256 }}
+          FOUND: ${{ steps.exists.outputs.found }}
+        run: |
+          {
+            echo "## Build & Push Zip 🗜️ (Node) - Summary"
+            echo ""
+            echo "- arquivo: \`${ZIP_NAME}\`"
+            echo "- GAR: \`${LOCATION}/${PROJECT}/${REPO}\`"
+            echo "- package: \`${PACKAGE}\`"
+            echo "- version: \`${VERSION}\`"
+            echo "- sha256: \`${SHA256}\`"
+            if [[ "${FOUND}" == "true" ]]; then
+              echo "- ♻️ artefato já existia no GAR (reutilizado, sem rebuild)"
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
