@@ -290,7 +290,7 @@ jobs:
             printf '%s' "${GCP_TOKEN}" | "${SKOPEO}" login --authfile "${AUTHFILE}" -u oauth2accesstoken --password-stdin "${SRC_HOST}"
             aws ecr get-login-password --region "${REGION}" | "${SKOPEO}" login "${TLS_LOGIN_FLAG[@]}" --authfile "${AUTHFILE}" -u AWS --password-stdin "${ECR_HOST}"
 
-            "${SKOPEO}" copy "${TLS_COPY_FLAG[@]}" --authfile "${AUTHFILE}" \
+            "${SKOPEO}" --insecure-policy copy "${TLS_COPY_FLAG[@]}" --authfile "${AUTHFILE}" \
               "docker://${IMAGE_BY_DIGEST}" \
               "docker://${ECR_URI}:${IMAGE_TAG}"
           fi
