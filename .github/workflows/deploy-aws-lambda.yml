@@ -42,6 +42,11 @@ on:
         type: string
         required: false
         default: ""
+      aws_endpoint_url:
+        description: "Endpoint customizado (ex.: Floci local). Vazio => AWS real"
+        type: string
+        required: false
+        default: ""
 
       deploy_type_image:
         type: boolean
@@ -124,6 +129,11 @@ jobs:
     name: Deploy ${{ inputs.lambda_name }}-${{ inputs.lambda_env }} ⛵
     runs-on: ${{ fromJson(inputs.runs_on) }}
     environment: ${{ inputs.environment }}
+    env:
+      AWS_ENDPOINT_URL: ${{ inputs.aws_endpoint_url }}
+      AWS_ACCESS_KEY_ID: ${{ inputs.aws_endpoint_url != '' && vars.AWS_ACCOUNT_ID || '' }}
+      AWS_SECRET_ACCESS_KEY: ${{ inputs.aws_endpoint_url != '' && 'test' || '' }}
+      AWS_DEFAULT_REGION: ${{ inputs.lambda_region }}
     concurrency:
       group: deploy-lambda-${{ inputs.lambda_name }}-${{ inputs.lambda_env }}
       cancel-in-progress: false
@@ -186,6 +196,7 @@ jobs:
         uses: google-github-actions/setup-gcloud@v3
 
       - name: Auth to AWS
+        if: ${{ inputs.aws_endpoint_url == '' }}
         uses: aws-actions/configure-aws-credentials@v4
         with:
           role-to-assume: ${{ inputs.aws_role_arn != '' && inputs.aws_role_arn || vars.AWS_ROLE_ARN }}
