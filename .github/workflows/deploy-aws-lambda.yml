@@ -196,7 +196,6 @@ jobs:
         uses: google-github-actions/setup-gcloud@v3
 
       - name: Auth to AWS
-        if: ${{ inputs.aws_endpoint_url == '' }}
         uses: aws-actions/configure-aws-credentials@v4
         with:
           role-to-assume: ${{ inputs.aws_role_arn != '' && inputs.aws_role_arn || vars.AWS_ROLE_ARN }}
