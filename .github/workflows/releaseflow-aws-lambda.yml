@@ -105,14 +105,50 @@ on:
         type: string
         required: false
         default: "3.11"
+      lambda_runtime:
+        description: "Runtime da Lambda (zip): python | node. Obrigatório quando deploy_type_zip=true"
+        type: string
+        required: false
+        default: ""
+      working_directory:
+        description: "Diretório do projeto (zip)"
+        type: string
+        required: false
+        default: "."
       requirements_file:
         type: string
         required: false
         default: "requirements.txt"
-      source_dirs:
+      lambda_arch:
+        description: "Arquitetura da Lambda (zip Python): x86_64 | arm64 | native"
         type: string
         required: false
-        default: "batch lambda src"
+        default: "x86_64"
+      node_version:
+        type: string
+        required: false
+        default: "20"
+      build_command:
+        description: "Comando de build do zip Node (ex.: npm run build). Vazio => sem build"
+        type: string
+        required: false
+        default: ""
+      build_output_dir:
+        description: "Pasta com o código compilado do zip Node (ex.: dist). Vazio => raiz + source_dirs"
+        type: string
+        required: false
+        default: ""
+      install_prod_deps:
+        description: "Zip Node: instala dependências de produção dentro do pacote"
+        type: boolean
+        required: false
+        default: true
+
+      source_dirs:
+        description: "Pastas do zip (separadas por espaço). Vazio => padrão do runtime (python: 'batch lambda src'; node: 'src lambda')"
+        type: string
+        required: false
+        default: ""
       zip_package_name:
         description: "Nome do package no GAR generic. Vazio => nome do repositório GitHub"
         type: string
@@ -155,6 +191,11 @@ on:
         description: "Nome base da Lambda. A função final é <lambda_name>-<lambda_env_*>"
         type: string
         required: true
+      aws_endpoint_url:
+        description: "Endpoint AWS customizado (ex.: emulador floci nos testes). Vazio => AWS real"
+        type: string
+        required: false
+        default: ""
       lambda_alias:
         description: "Alias atualizado para a nova versão publicada"
         type: string
@@ -447,7 +488,8 @@ jobs:
         needs.ctx.outputs.is_dev_flow == 'true' &&
         needs.ctx.result == 'success'
       }}
-    uses: mrrdev4/shared-workflows/.github/workflows/build-aws-lambda.yml@main
+    secrets: inherit # pragma: allowlist secret
+    uses: mrrdev4/public-shared-workflows/.github/workflows/build-aws-lambda.yml@feature/aws-lambda
     with:
       runs_on: ${{ inputs.runs_on }}
       deploy_type_image: ${{ inputs.deploy_type_image }}
@@ -459,7 +501,14 @@ jobs:
       gcp_registry_repo: ${{ inputs.gcp_registry_repo }}
       gcp_image_name: ${{ inputs.gcp_image_name }}
       python_version: ${{ inputs.python_version }}
+      lambda_runtime: ${{ inputs.lambda_runtime }}
+      working_directory: ${{ inputs.working_directory }}
       requirements_file: ${{ inputs.requirements_file }}
+      lambda_arch: ${{ inputs.lambda_arch }}
+      node_version: ${{ inputs.node_version }}
+      build_command: ${{ inputs.build_command }}
+      build_output_dir: ${{ inputs.build_output_dir }}
+      install_prod_deps: ${{ inputs.install_prod_deps }}
       source_dirs: ${{ inputs.source_dirs }}
       zip_package_name: ${{ inputs.zip_package_name }}
       zip_wrap_dist: ${{ inputs.zip_wrap_dist }}
@@ -471,6 +520,9 @@ jobs:
 
   deploy_dev:
     name: Deploy DEV ⛵
+    concurrency:
+      group: lambda-deploy-${{ github.repository }}-${{ inputs.lambda_name }}-dev
+      cancel-in-progress: false
     needs: [ctx, build]
     if: >-
       ${{
@@ -478,10 +530,12 @@ jobs:
         needs.ctx.outputs.is_dev_flow == 'true' &&
         needs.build.result == 'success'
       }}
-    uses: mrrdev4/shared-workflows/.github/workflows/deploy-aws-lambda.yml@main
+    secrets: inherit # pragma: allowlist secret
+    uses: mrrdev4/public-shared-workflows/.github/workflows/deploy-aws-lambda.yml@feature/aws-lambda
     with:
       runs_on: ${{ inputs.runs_on }}
       environment: ${{ inputs.environment_dev }}
+      aws_endpoint_url: ${{ inputs.aws_endpoint_url }}
       lambda_name: ${{ inputs.lambda_name }}
       lambda_env: ${{ inputs.lambda_env_dev }}
       lambda_region: ${{ inputs.region_dev }}
@@ -797,6 +851,9 @@ jobs:
   # ------------------------------------------------------------------
   deploy_ti:
     name: Deploy TI 🧪
+    concurrency:
+      group: lambda-deploy-${{ github.repository }}-${{ inputs.lambda_name }}-ti
+      cancel-in-progress: false
     needs: [ctx, resolve_artifact]
     if: >-
       ${{
@@ -804,10 +861,12 @@ jobs:
         needs.ctx.outputs.should_run_release_promotion == 'true' &&
         needs.resolve_artifact.result == 'success'
       }}
-    uses: mrrdev4/shared-workflows/.github/workflows/deploy-aws-lambda.yml@main
+    secrets: inherit # pragma: allowlist secret
+    uses: mrrdev4/public-shared-workflows/.github/workflows/deploy-aws-lambda.yml@feature/aws-lambda
     with:
       runs_on: ${{ inputs.runs_on }}
       environment: ${{ inputs.environment_ti }}
+      aws_endpoint_url: ${{ inputs.aws_endpoint_url }}
       lambda_name: ${{ inputs.lambda_name }}
       lambda_env: ${{ inputs.lambda_env_ti }}
       lambda_region: ${{ inputs.region_ti }}
@@ -830,6 +889,9 @@ jobs:
 
   deploy_trg:
     name: Deploy TRG 🧫
+    concurrency:
+      group: lambda-deploy-${{ github.repository }}-${{ inputs.lambda_name }}-trg
+      cancel-in-progress: false
     needs: [ctx, resolve_artifact, deploy_ti]
     if: >-
       ${{
@@ -842,10 +904,12 @@ jobs:
           needs.deploy_ti.result == 'success'
         )
       }}
-    uses: mrrdev4/shared-workflows/.github/workflows/deploy-aws-lambda.yml@main
+    secrets: inherit # pragma: allowlist secret
+    uses: mrrdev4/public-shared-workflows/.github/workflows/deploy-aws-lambda.yml@feature/aws-lambda
     with:
       runs_on: ${{ inputs.runs_on }}
       environment: ${{ inputs.environment_trg }}
+      aws_endpoint_url: ${{ inputs.aws_endpoint_url }}
       lambda_name: ${{ inputs.lambda_name }}
       lambda_env: ${{ inputs.lambda_env_trg }}
       lambda_region: ${{ inputs.region_trg }}
@@ -1111,6 +1175,9 @@ jobs:
   # ------------------------------------------------------------------
   deploy_prd:
     name: Deploy PRD 🚀
+    concurrency:
+      group: lambda-deploy-${{ github.repository }}-${{ inputs.lambda_name }}-prd
+      cancel-in-progress: false
     needs: [ctx, resolve_artifact, retag_release_artifact]
     if: >-
       ${{
@@ -1119,10 +1186,12 @@ jobs:
         needs.retag_release_artifact.result == 'success' &&
         needs.retag_release_artifact.outputs.release_version != ''
       }}
-    uses: mrrdev4/shared-workflows/.github/workflows/deploy-aws-lambda.yml@main
+    secrets: inherit # pragma: allowlist secret
+    uses: mrrdev4/public-shared-workflows/.github/workflows/deploy-aws-lambda.yml@feature/aws-lambda
     with:
       runs_on: ${{ inputs.runs_on }}
       environment: ${{ inputs.environment_prd }}
+      aws_endpoint_url: ${{ inputs.aws_endpoint_url }}
       lambda_name: ${{ inputs.lambda_name }}
       lambda_env: ${{ inputs.lambda_env_prd }}
       lambda_region: ${{ inputs.region_prd }}
@@ -1145,6 +1214,9 @@ jobs:
 
   deploy_dr:
     name: Deploy DR 🛟
+    concurrency:
+      group: lambda-deploy-${{ github.repository }}-${{ inputs.lambda_name }}-dr
+      cancel-in-progress: false
     needs: [ctx, resolve_artifact, retag_release_artifact, deploy_prd]
     if: >-
       ${{
@@ -1158,10 +1230,12 @@ jobs:
           needs.deploy_prd.result == 'success'
         )
       }}
-    uses: mrrdev4/shared-workflows/.github/workflows/deploy-aws-lambda.yml@main
+    secrets: inherit # pragma: allowlist secret
+    uses: mrrdev4/public-shared-workflows/.github/workflows/deploy-aws-lambda.yml@feature/aws-lambda
     with:
       runs_on: ${{ inputs.runs_on }}
       environment: ${{ inputs.environment_dr }}
+      aws_endpoint_url: ${{ inputs.aws_endpoint_url }}
       lambda_name: ${{ inputs.lambda_name }}
       lambda_env: ${{ inputs.lambda_env_dr }}
       lambda_region: ${{ inputs.region_dr }}
