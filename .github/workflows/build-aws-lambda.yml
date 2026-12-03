@@ -15,7 +15,7 @@ on:
         required: false
         default: true
       deploy_type_zip:
-        description: "Se true, builda o zip (chama build-lambda-python.yml ou build-lambda-node.yml)"
+        description: "Se true, builda o zip (Python ou Node, conforme lambda_runtime)"
         type: boolean
         required: false
         default: false
@@ -68,7 +68,7 @@ on:
         required: false
         default: "requirements.txt"
       lambda_arch:
-        description: "Arquitetura da Lambda (zip Python): x86_64 | arm64 | native"
+        description: "Arquitetura da Lambda (zip Python): x86_64 | arm64 | native. Define as wheels baixadas (manylinux). 'native' instala no runner, sem cross-platform (use só se houver dependência sem wheel)"
         type: string
         required: false
         default: "x86_64"
@@ -88,6 +88,11 @@ on:
         type: string
         required: false
         default: ""
+      install_prod_deps:
+        description: "Se true, instala dependências de produção (node_modules) dentro do pacote"
+        type: boolean
+        required: false
+        default: true
 
       # ---- Zip (comum) ----
       source_dirs:
@@ -152,19 +157,19 @@ on:
 
       # ---- zip ----
       zip_name:
-        value: ${{ jobs.zip_python.outputs.zip_name || jobs.zip_node.outputs.zip_name }}
+        value: ${{ jobs.zip.outputs.zip_name }}
       zip_version:
-        value: ${{ jobs.zip_python.outputs.zip_version || jobs.zip_node.outputs.zip_version }}
+        value: ${{ jobs.zip.outputs.zip_version }}
       zip_sha256:
-        value: ${{ jobs.zip_python.outputs.zip_sha256 || jobs.zip_node.outputs.zip_sha256 }}
+        value: ${{ jobs.zip.outputs.zip_sha256 }}
       zip_package:
-        value: ${{ jobs.zip_python.outputs.zip_package || jobs.zip_node.outputs.zip_package }}
+        value: ${{ jobs.zip.outputs.zip_package }}
       zip_repo:
-        value: ${{ jobs.zip_python.outputs.zip_repo || jobs.zip_node.outputs.zip_repo }}
+        value: ${{ jobs.zip.outputs.zip_repo }}
       zip_location:
-        value: ${{ jobs.zip_python.outputs.zip_location || jobs.zip_node.outputs.zip_location }}
+        value: ${{ jobs.zip.outputs.zip_location }}
       zip_project:
-        value: ${{ jobs.zip_python.outputs.zip_project || jobs.zip_node.outputs.zip_project }}
+        value: ${{ jobs.zip.outputs.zip_project }}
 
 permissions:
   contents: read
@@ -180,8 +185,7 @@ jobs:
   # ------------------------------------------------------------------
   validate_inputs:
     name: Validate Inputs ✅
-    # Validação leve: não ocupa runner self-hosted
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJson(inputs.runs_on) }}
     steps:
       - name: Check inputs
         env:
@@ -235,47 +239,391 @@ jobs:
       gcp_service_account: ${{ inputs.gcp_service_account }}
 
   # ------------------------------------------------------------------
-  # Zip Python
+  # Zip (Python ou Node) -> publica no GAR generic
+  # Só o "Setup" e o "Build package" mudam por runtime; o resto é comum.
   # ------------------------------------------------------------------
-  zip_python:
-    name: Build Zip (Python) 🐍
+  zip:
+    name: Build & Push Zip 🗜️
     needs: [validate_inputs]
-    if: ${{ inputs.deploy_type_zip && inputs.lambda_runtime == 'python' }}
-    uses: mrrdev4/public-shared-workflows/.github/workflows/build-lambda-python.yml@feature/aws-lambda
-    with:
-      runs_on: ${{ inputs.runs_on }}
-      working_directory: ${{ inputs.working_directory }}
-      python_version: ${{ inputs.python_version }}
-      requirements_file: ${{ inputs.requirements_file }}
-      lambda_arch: ${{ inputs.lambda_arch }}
-      source_dirs: ${{ inputs.source_dirs }}
-      zip_package_name: ${{ inputs.zip_package_name }}
-      zip_wrap_dist: ${{ inputs.zip_wrap_dist }}
-      gcp_zip_registry_repo: ${{ inputs.gcp_zip_registry_repo }}
-      gcp_registry_host: ${{ inputs.gcp_registry_host }}
-      gcp_project_id: ${{ inputs.gcp_project_id }}
-      gcp_workload_identity_provider: ${{ inputs.gcp_workload_identity_provider }}
-      gcp_service_account: ${{ inputs.gcp_service_account }}
+    if: ${{ inputs.deploy_type_zip }}
+    runs-on: ${{ fromJson(inputs.runs_on) }}
 
-  # ------------------------------------------------------------------
-  # Zip Node
-  # ------------------------------------------------------------------
-  zip_node:
-    name: Build Zip (Node) 🟢
-    needs: [validate_inputs]
-    if: ${{ inputs.deploy_type_zip && inputs.lambda_runtime == 'node' }}
-    uses: mrrdev4/public-shared-workflows/.github/workflows/build-lambda-node.yml@feature/aws-lambda
-    with:
-      runs_on: ${{ inputs.runs_on }}
-      working_directory: ${{ inputs.working_directory }}
-      node_version: ${{ inputs.node_version }}
-      build_command: ${{ inputs.build_command }}
-      build_output_dir: ${{ inputs.build_output_dir }}
-      source_dirs: ${{ inputs.source_dirs }}
-      zip_package_name: ${{ inputs.zip_package_name }}
-      zip_wrap_dist: ${{ inputs.zip_wrap_dist }}
-      gcp_zip_registry_repo: ${{ inputs.gcp_zip_registry_repo }}
-      gcp_registry_host: ${{ inputs.gcp_registry_host }}
-      gcp_project_id: ${{ inputs.gcp_project_id }}
-      gcp_workload_identity_provider: ${{ inputs.gcp_workload_identity_provider }}
-      gcp_service_account: ${{ inputs.gcp_service_account }}
+    outputs:
+      zip_name: ${{ steps.version.outputs.zip_name }}
+      zip_version: ${{ steps.version.outputs.version }}
+      zip_sha256: ${{ steps.sha.outputs.sha256 }}
+      zip_package: ${{ steps.refs.outputs.package }}
+      zip_repo: ${{ steps.refs.outputs.repo }}
+      zip_location: ${{ steps.refs.outputs.location }}
+      zip_project: ${{ steps.refs.outputs.project }}
+
+    steps:
+      - name: Checkout 📥
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
+
+      - name: Resolve GAR (generic) 📌
+        id: refs
+        env:
+          V_GCP_REGISTRY_HOST: ${{ vars.GCP_REGISTRY_HOST }}
+          V_GCP_PROJECT_ID: ${{ vars.GCP_PROJECT_ID }}
+          V_GCP_ZIP_REPO: ${{ vars.GCP_GENERIC_REPO }}
+          V_GCP_WIF_PROVIDER: ${{ vars.GCP_WIF_PROVIDER }}
+          V_GCP_SERVICE_ACCOUNT: ${{ vars.GCP_SERVICE_ACCOUNT }}
+          IN_HOST: ${{ inputs.gcp_registry_host }}
+          IN_PROJECT: ${{ inputs.gcp_project_id }}
+          IN_REPO: ${{ inputs.gcp_zip_registry_repo }}
+          IN_WIF: ${{ inputs.gcp_workload_identity_provider }}
+          IN_SA: ${{ inputs.gcp_service_account }}
+          IN_PACKAGE: ${{ inputs.zip_package_name }}
+        run: |
+          set -euo pipefail
+
+          HOST="${IN_HOST:-${V_GCP_REGISTRY_HOST:-southamerica-east1-docker.pkg.dev}}"
+          PROJECT="${IN_PROJECT:-${V_GCP_PROJECT_ID}}"
+          REPO="${IN_REPO:-${V_GCP_ZIP_REPO}}"
+          WIF="${IN_WIF:-${V_GCP_WIF_PROVIDER}}"
+          SA="${IN_SA:-${V_GCP_SERVICE_ACCOUNT}}"
+
+          : "${PROJECT:?Defina inputs.gcp_project_id ou vars.GCP_PROJECT_ID}"
+          : "${REPO:?Defina inputs.gcp_zip_registry_repo ou vars.GCP_GENERIC_REPO (repositório formato generic)}"
+          : "${WIF:?Defina inputs.gcp_workload_identity_provider ou vars.GCP_WIF_PROVIDER}"
+          : "${SA:?Defina inputs.gcp_service_account ou vars.GCP_SERVICE_ACCOUNT}"
+
+          # southamerica-east1-docker.pkg.dev -> southamerica-east1
+          LOCATION="${HOST%-docker.pkg.dev}"
+
+          PACKAGE="${IN_PACKAGE:-${GITHUB_REPOSITORY##*/}}"
+          PACKAGE="$(printf '%s' "${PACKAGE}" | tr '[:upper:]' '[:lower:]' | sed -E 's#[^a-z0-9-]+#-#g; s#(^-+|-+$)##g')"
+          [[ -n "${PACKAGE}" ]] || { echo "❌ zip_package_name ficou vazio após sanitização."; exit 1; }
+
+          {
+            echo "project=${PROJECT}"
+            echo "repo=${REPO}"
+            echo "location=${LOCATION}"
+            echo "package=${PACKAGE}"
+            echo "wif=${WIF}"
+            echo "sa=${SA}"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Compute Version 🏷️
+        id: version
+        env:
+          EVENT: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          HEAD_REF: ${{ github.head_ref }}
+          PR_NUM: ${{ github.event.pull_request.number }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PACKAGE: ${{ steps.refs.outputs.package }}
+        run: |
+          set -euo pipefail
+
+          # Mesma convenção de tags da imagem, para casar zip e imagem do mesmo commit
+          if [[ "${EVENT}" == "pull_request" ]]; then
+            BR="${HEAD_REF}"; SHA="${PR_HEAD_SHA}"; SHA7="${SHA:0:7}"
+            if [[ "${BR}" =~ ^(feature|bugfix|hotfix)/ ]]; then
+              VERSION="pr-${PR_NUM}-${SHA7}-rc"
+            else
+              VERSION="pr-${PR_NUM}-$(date -u +%d-%m-%Y)-${SHA7}"
+            fi
+          else
+            BR="${REF_NAME}"; SHA="${GITHUB_SHA}"; SHA7="${SHA:0:7}"
+            if [[ "${BR}" =~ ^(feature|bugfix|hotfix)/ ]]; then
+              VERSION="${SHA7}"
+            else
+              BR_SAFE="${BR//\//-}"; BR_SAFE="${BR_SAFE,,}"
+              VERSION="$(date -u +%d-%m-%Y)-${SHA7}-${BR_SAFE}"
+            fi
+          fi
+
+          {
+            echo "version=${VERSION}"
+            echo "zip_name=${PACKAGE}-${VERSION}.zip"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Auth to Google Cloud
+        uses: google-github-actions/auth@v3
+        with:
+          workload_identity_provider: ${{ steps.refs.outputs.wif }}
+          service_account: ${{ steps.refs.outputs.sa }}
+
+      - name: Setup gcloud
+        uses: google-github-actions/setup-gcloud@v3
+
+      # Versões em repositório generic são imutáveis: se já existe, não rebuilda
+      - name: Check Existing Version 🔎
+        id: exists
+        env:
+          PROJECT: ${{ steps.refs.outputs.project }}
+          REPO: ${{ steps.refs.outputs.repo }}
+          LOCATION: ${{ steps.refs.outputs.location }}
+          PACKAGE: ${{ steps.refs.outputs.package }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          if gcloud artifacts versions describe "${VERSION}" \
+              --package="${PACKAGE}" --repository="${REPO}" \
+              --location="${LOCATION}" --project="${PROJECT}" >/dev/null 2>&1; then
+            echo "::notice::Versão ${VERSION} já existe no GAR. Build ignorado, será reutilizado o artefato publicado."
+            echo "found=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "found=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      # ---------------------------- Python ----------------------------
+      - name: Setup Python 🐍
+        if: ${{ steps.exists.outputs.found != 'true' && inputs.lambda_runtime == 'python' }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ inputs.python_version }}
+
+      - name: Build Package (Python) 🐍
+        if: ${{ steps.exists.outputs.found != 'true' && inputs.lambda_runtime == 'python' }}
+        working-directory: ${{ inputs.working_directory }}
+        env:
+          REQUIREMENTS_FILE: ${{ inputs.requirements_file }}
+          LAMBDA_ARCH: ${{ inputs.lambda_arch }}
+          PYTHON_VERSION: ${{ inputs.python_version }}
+          SOURCE_DIRS: ${{ inputs.source_dirs }}
+        run: |
+          set -euo pipefail
+
+          # Input vazio sobrescreve o default do workflow, então o fallback fica aqui
+          SOURCE_DIRS="${SOURCE_DIRS:-batch lambda src}"
+
+          # Staging fora do workspace: não apaga um dist/ do projeto
+          STAGE="${RUNNER_TEMP}/lambda-package"
+          rm -rf "${STAGE}"
+          mkdir -p "${STAGE}"
+
+          echo "📋 Copiando .py da raiz..."
+          find . -maxdepth 1 -type f -name "*.py" -exec cp {} "${STAGE}/" \;
+
+          for dir in ${SOURCE_DIRS}; do
+            if [[ -d "${dir}" ]]; then
+              echo "📁 Copiando conteúdo de ${dir}/ para o pacote..."
+              rsync -a --exclude '__pycache__' --exclude 'test*' "${dir}/" "${STAGE}/"
+            fi
+          done
+
+          if [[ -f "${REQUIREMENTS_FILE}" ]]; then
+            echo "📦 Instalando dependências no pacote (arch: ${LAMBDA_ARCH})..."
+            python -m pip install --upgrade pip
+
+            # Wheels do ambiente da Lambda (Amazon Linux), não do runner
+            PIP_PLATFORM_ARGS=()
+            case "${LAMBDA_ARCH}" in
+              x86_64) PIP_PLATFORM_ARGS=(--platform manylinux2014_x86_64) ;;
+              arm64)  PIP_PLATFORM_ARGS=(--platform manylinux2014_aarch64) ;;
+              native) ;;
+              *)
+                echo "::error::lambda_arch inválido: '${LAMBDA_ARCH}'. Use x86_64, arm64 ou native."
+                exit 1
+                ;;
+            esac
+
+            if [[ "${LAMBDA_ARCH}" != "native" ]]; then
+              PIP_PLATFORM_ARGS+=(--only-binary=:all: --implementation cp --python-version "${PYTHON_VERSION}")
+            fi
+
+            pip install -r "${REQUIREMENTS_FILE}" -t "${STAGE}/" "${PIP_PLATFORM_ARGS[@]}"
+          else
+            echo "ℹ️ ${REQUIREMENTS_FILE} não encontrado, pulando dependências."
+          fi
+
+          find "${STAGE}" -name '__pycache__' -type d -prune -exec rm -rf {} +
+
+      # ----------------------------- Node -----------------------------
+      - name: Setup Node 🟩
+        if: ${{ steps.exists.outputs.found != 'true' && inputs.lambda_runtime == 'node' }}
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ inputs.node_version }}
+
+      - name: Install Dependencies & Build (Node) 🔧
+        if: ${{ steps.exists.outputs.found != 'true' && inputs.lambda_runtime == 'node' && inputs.build_command != '' }}
+        working-directory: ${{ inputs.working_directory }}
+        env:
+          BUILD_COMMAND: ${{ inputs.build_command }}
+        run: |
+          set -euo pipefail
+
+          # Instala todas as deps (inclui dev) para conseguir buildar
+          if [[ -f pnpm-lock.yaml ]]; then
+            corepack enable && pnpm install --frozen-lockfile
+          elif [[ -f yarn.lock ]]; then
+            corepack enable && yarn install --frozen-lockfile
+          elif [[ -f package-lock.json ]]; then
+            npm ci
+          else
+            npm install
+          fi
+
+          bash -c "${BUILD_COMMAND}"
+
+      - name: Build Package (Node) 🟩
+        if: ${{ steps.exists.outputs.found != 'true' && inputs.lambda_runtime == 'node' }}
+        working-directory: ${{ inputs.working_directory }}
+        env:
+          BUILD_OUTPUT_DIR: ${{ inputs.build_output_dir }}
+          SOURCE_DIRS: ${{ inputs.source_dirs }}
+          INSTALL_PROD: ${{ inputs.install_prod_deps }}
+        run: |
+          set -euo pipefail
+
+          # Input vazio sobrescreve o default do workflow, então o fallback fica aqui
+          SOURCE_DIRS="${SOURCE_DIRS:-src lambda}"
+
+          # Staging fora do workspace: build_output_dir costuma ser "dist" e não pode ser apagado
+          STAGE="${RUNNER_TEMP}/lambda-package"
+          rm -rf "${STAGE}"
+          mkdir -p "${STAGE}"
+
+          if [[ -n "${BUILD_OUTPUT_DIR}" ]]; then
+            [[ -d "${BUILD_OUTPUT_DIR}" ]] || { echo "❌ build_output_dir '${BUILD_OUTPUT_DIR}' não existe."; exit 1; }
+            echo "📁 Copiando ${BUILD_OUTPUT_DIR}/ para o pacote..."
+            rsync -a --exclude 'node_modules' --exclude '*.map' "${BUILD_OUTPUT_DIR}/" "${STAGE}/"
+          else
+            echo "📋 Copiando arquivos JS da raiz..."
+            find . -maxdepth 1 -type f \( -name "*.js" -o -name "*.mjs" -o -name "*.cjs" \) -exec cp {} "${STAGE}/" \;
+
+            for dir in ${SOURCE_DIRS}; do
+              if [[ -d "${dir}" ]]; then
+                echo "📁 Copiando conteúdo de ${dir}/ para o pacote..."
+                rsync -a --exclude 'node_modules' --exclude 'test*' --exclude '__tests__' "${dir}/" "${STAGE}/"
+              fi
+            done
+          fi
+
+          if [[ "${INSTALL_PROD}" == "true" && -f package.json ]]; then
+            echo "📦 Instalando dependências de produção no pacote..."
+            cp package.json "${STAGE}/"
+            for lock in package-lock.json yarn.lock pnpm-lock.yaml; do
+              [[ -f "${lock}" ]] && cp "${lock}" "${STAGE}/"
+            done
+
+            pushd "${STAGE}" >/dev/null
+            if [[ -f pnpm-lock.yaml ]]; then
+              corepack enable && pnpm install --prod --frozen-lockfile
+            elif [[ -f yarn.lock ]]; then
+              corepack enable && yarn install --production --frozen-lockfile
+            elif [[ -f package-lock.json ]]; then
+              npm ci --omit=dev
+            else
+              npm install --omit=dev
+            fi
+            popd >/dev/null
+          else
+            echo "ℹ️ Sem instalação de dependências de produção."
+          fi
+
+      # ------------------------- Comum (zip + GAR) -------------------------
+      - name: Create Zip 🗜️
+        if: ${{ steps.exists.outputs.found != 'true' }}
+        env:
+          WRAP_DIST: ${{ inputs.zip_wrap_dist }}
+          ZIP_NAME: ${{ steps.version.outputs.zip_name }}
+        run: |
+          set -euo pipefail
+
+          STAGE="${RUNNER_TEMP}/lambda-package"
+
+          # Zip sempre na raiz do workspace, independente do working_directory
+          ZIP_PATH="${GITHUB_WORKSPACE}/${ZIP_NAME}"
+          rm -f "${ZIP_PATH}"
+
+          if [[ "${WRAP_DIST}" == "true" ]]; then
+            WRAP="${RUNNER_TEMP}/lambda-wrap"
+            rm -rf "${WRAP}"; mkdir -p "${WRAP}"
+            mv "${STAGE}" "${WRAP}/dist"
+            (cd "${WRAP}" && zip -r -q -X "${ZIP_PATH}" dist)
+          else
+            (cd "${STAGE}" && zip -r -q -X "${ZIP_PATH}" .)
+          fi
+
+          echo "🔍 Conteúdo do zip:"
+          unzip -l "${ZIP_PATH}" | tail -n 25
+
+      - name: Push Zip to GAR (generic) ♻️
+        if: ${{ steps.exists.outputs.found != 'true' }}
+        env:
+          PROJECT: ${{ steps.refs.outputs.project }}
+          REPO: ${{ steps.refs.outputs.repo }}
+          LOCATION: ${{ steps.refs.outputs.location }}
+          PACKAGE: ${{ steps.refs.outputs.package }}
+          VERSION: ${{ steps.version.outputs.version }}
+          ZIP_NAME: ${{ steps.version.outputs.zip_name }}
+        run: |
+          set -euo pipefail
+          gcloud artifacts generic upload \
+            --source="${ZIP_NAME}" \
+            --package="${PACKAGE}" \
+            --version="${VERSION}" \
+            --repository="${REPO}" \
+            --location="${LOCATION}" \
+            --project="${PROJECT}"
+
+      # Se a versão já existia, baixa o artefato publicado para garantir
+      # que o sha256 exposto é o do arquivo que realmente está no GAR
+      - name: Download Existing Zip ⬇️
+        if: ${{ steps.exists.outputs.found == 'true' }}
+        env:
+          PROJECT: ${{ steps.refs.outputs.project }}
+          REPO: ${{ steps.refs.outputs.repo }}
+          LOCATION: ${{ steps.refs.outputs.location }}
+          PACKAGE: ${{ steps.refs.outputs.package }}
+          VERSION: ${{ steps.version.outputs.version }}
+          ZIP_NAME: ${{ steps.version.outputs.zip_name }}
+        run: |
+          set -euo pipefail
+          mkdir -p existing
+          gcloud artifacts generic download \
+            --destination=existing \
+            --name="${ZIP_NAME}" \
+            --package="${PACKAGE}" \
+            --version="${VERSION}" \
+            --repository="${REPO}" \
+            --location="${LOCATION}" \
+            --project="${PROJECT}"
+
+      - name: Compute SHA-256 🔐
+        id: sha
+        env:
+          FOUND: ${{ steps.exists.outputs.found }}
+          ZIP_NAME: ${{ steps.version.outputs.zip_name }}
+        run: |
+          set -euo pipefail
+          if [[ "${FOUND}" == "true" ]]; then
+            FILE="existing/${ZIP_NAME}"
+          else
+            FILE="${ZIP_NAME}"
+          fi
+          echo "sha256=$(sha256sum "${FILE}" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+
+      - name: Summary 📜
+        if: ${{ always() }}
+        env:
+          RUNTIME: ${{ inputs.lambda_runtime }}
+          PROJECT: ${{ steps.refs.outputs.project }}
+          REPO: ${{ steps.refs.outputs.repo }}
+          LOCATION: ${{ steps.refs.outputs.location }}
+          PACKAGE: ${{ steps.refs.outputs.package }}
+          VERSION: ${{ steps.version.outputs.version }}
+          ZIP_NAME: ${{ steps.version.outputs.zip_name }}
+          SHA256: ${{ steps.sha.outputs.sha256 }}
+          FOUND: ${{ steps.exists.outputs.found }}
+        run: |
+          {
+            echo "## Build & Push Zip 🗜️ (${RUNTIME}) - Summary"
+            echo ""
+            echo "- arquivo: \`${ZIP_NAME}\`"
+            echo "- GAR: \`${LOCATION}/${PROJECT}/${REPO}\`"
+            echo "- package: \`${PACKAGE}\`"
+            echo "- version: \`${VERSION}\`"
+            echo "- sha256: \`${SHA256}\`"
+            if [[ "${FOUND}" == "true" ]]; then
+              echo "- ♻️ artefato já existia no GAR (reutilizado, sem rebuild)"
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
