@@ -25,6 +25,12 @@ on:
         required: false
         default: "requirements.txt"
 
+      lambda_arch:
+        description: "Arquitetura da Lambda: x86_64 | arm64 | native. Define as wheels baixadas (manylinux). 'native' instala no runner, sem cross-platform (use só se houver dependência sem wheel)"
+        type: string
+        required: false
+        default: "x86_64"
+
       source_dirs:
         description: "Pastas (separadas por espaço) cujo conteúdo é copiado para a raiz do pacote. Vazio => 'batch lambda src'"
         type: string
@@ -233,6 +239,8 @@ jobs:
         working-directory: ${{ inputs.working_directory }}
         env:
           REQUIREMENTS_FILE: ${{ inputs.requirements_file }}
+          LAMBDA_ARCH: ${{ inputs.lambda_arch }}
+          PYTHON_VERSION: ${{ inputs.python_version }}
           SOURCE_DIRS: ${{ inputs.source_dirs }}
           WRAP_DIST: ${{ inputs.zip_wrap_dist }}
           ZIP_NAME: ${{ steps.version.outputs.zip_name }}
@@ -242,37 +250,59 @@ jobs:
           # Input vazio sobrescreve o default do workflow, então o fallback fica aqui
           SOURCE_DIRS="${SOURCE_DIRS:-batch lambda src}"
 
-          rm -rf dist
-          mkdir -p dist
+          # Staging fora do workspace: não apaga um dist/ do projeto
+          STAGE="${RUNNER_TEMP}/lambda-package"
+          rm -rf "${STAGE}"
+          mkdir -p "${STAGE}"
 
           echo "📋 Copiando .py da raiz..."
-          find . -maxdepth 1 -type f -name "*.py" -exec cp {} dist/ \;
+          find . -maxdepth 1 -type f -name "*.py" -exec cp {} "${STAGE}/" \;
 
           for dir in ${SOURCE_DIRS}; do
             if [[ -d "${dir}" ]]; then
-              echo "📁 Copiando conteúdo de ${dir}/ para dist/..."
-              rsync -a --exclude '__pycache__' --exclude 'test*' "${dir}/" dist/
+              echo "📁 Copiando conteúdo de ${dir}/ para o pacote..."
+              rsync -a --exclude '__pycache__' --exclude 'test*' "${dir}/" "${STAGE}/"
             fi
           done
 
           if [[ -f "${REQUIREMENTS_FILE}" ]]; then
-            echo "📦 Instalando dependências em dist/..."
+            echo "📦 Instalando dependências no pacote (arch: ${LAMBDA_ARCH})..."
             python -m pip install --upgrade pip
-            pip install -r "${REQUIREMENTS_FILE}" -t dist/
+
+            # Wheels do ambiente da Lambda (Amazon Linux), não do runner
+            PIP_PLATFORM_ARGS=()
+            case "${LAMBDA_ARCH}" in
+              x86_64) PIP_PLATFORM_ARGS=(--platform manylinux2014_x86_64) ;;
+              arm64)  PIP_PLATFORM_ARGS=(--platform manylinux2014_aarch64) ;;
+              native) ;;
+              *)
+                echo "::error::lambda_arch inválido: '${LAMBDA_ARCH}'. Use x86_64, arm64 ou native."
+                exit 1
+                ;;
+            esac
+
+            if [[ "${LAMBDA_ARCH}" != "native" ]]; then
+              PIP_PLATFORM_ARGS+=(--only-binary=:all: --implementation cp --python-version "${PYTHON_VERSION}")
+            fi
+
+            pip install -r "${REQUIREMENTS_FILE}" -t "${STAGE}/" "${PIP_PLATFORM_ARGS[@]}"
           else
             echo "ℹ️ ${REQUIREMENTS_FILE} não encontrado, pulando dependências."
           fi
 
-          find dist -name '__pycache__' -type d -prune -exec rm -rf {} +
+          find "${STAGE}" -name '__pycache__' -type d -prune -exec rm -rf {} +
 
           # Zip sempre na raiz do workspace, independente do working_directory
           ZIP_PATH="${GITHUB_WORKSPACE}/${ZIP_NAME}"
           rm -f "${ZIP_PATH}"
 
           if [[ "${WRAP_DIST}" == "true" ]]; then
-            zip -r -q -X "${ZIP_PATH}" dist
+            WRAP="${RUNNER_TEMP}/lambda-wrap"
+            rm -rf "${WRAP}"; mkdir -p "${WRAP}"
+            mv "${STAGE}" "${WRAP}/dist"
+            (cd "${WRAP}" && zip -r -q -X "${ZIP_PATH}" dist)
           else
-            (cd dist && zip -r -q -X "${ZIP_PATH}" .)
+            (cd "${STAGE}" && zip -r -q -X "${ZIP_PATH}" .)
           fi
 
           echo "🔍 Conteúdo do zip:"

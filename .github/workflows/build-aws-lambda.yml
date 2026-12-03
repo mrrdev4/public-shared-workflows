@@ -67,6 +67,11 @@ on:
         type: string
         required: false
         default: "requirements.txt"
+      lambda_arch:
+        description: "Arquitetura da Lambda (zip Python): x86_64 | arm64 | native"
+        type: string
+        required: false
+        default: "x86_64"
 
       # ---- Zip Node ----
       node_version:
@@ -175,7 +180,8 @@ jobs:
   # ------------------------------------------------------------------
   validate_inputs:
     name: Validate Inputs ✅
-    runs-on: ${{ fromJson(inputs.runs_on) }}
+    # Validação leve: não ocupa runner self-hosted
+    runs-on: ubuntu-latest
     steps:
       - name: Check inputs
         env:
@@ -241,6 +247,7 @@ jobs:
       working_directory: ${{ inputs.working_directory }}
       python_version: ${{ inputs.python_version }}
       requirements_file: ${{ inputs.requirements_file }}
+      lambda_arch: ${{ inputs.lambda_arch }}
       source_dirs: ${{ inputs.source_dirs }}
       zip_package_name: ${{ inputs.zip_package_name }}
       zip_wrap_dist: ${{ inputs.zip_wrap_dist }}
