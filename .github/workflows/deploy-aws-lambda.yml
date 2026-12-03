@@ -129,19 +129,15 @@ jobs:
     name: Deploy ${{ inputs.lambda_name }}-${{ inputs.lambda_env }} ⛵
     runs-on: ${{ fromJson(inputs.runs_on) }}
     environment: ${{ inputs.environment }}
-    env:
-      AWS_ENDPOINT_URL: ${{ inputs.aws_endpoint_url }}
-      AWS_ACCESS_KEY_ID: ${{ inputs.aws_endpoint_url != '' && vars.AWS_ACCOUNT_ID || '' }}
-      AWS_SECRET_ACCESS_KEY: ${{ inputs.aws_endpoint_url != '' && 'test' || '' }}
-      AWS_DEFAULT_REGION: ${{ inputs.lambda_region }}
     concurrency:
       group: deploy-lambda-${{ inputs.lambda_name }}-${{ inputs.lambda_env }}
       cancel-in-progress: false
     outputs:
       lambda_version: ${{ steps.final.outputs.version }}
     steps:
-      - name: Validate Inputs ✅
+      - name: Validate Inputs & Configure Endpoint ✅
         env:
+          AWS_ENDPOINT_INPUT: ${{ inputs.aws_endpoint_url }}
           DEPLOY_IMAGE: ${{ inputs.deploy_type_image }}
           DEPLOY_ZIP: ${{ inputs.deploy_type_zip }}
           IMAGE_BY_DIGEST: ${{ inputs.image_by_digest }}
@@ -183,6 +179,11 @@ jobs:
             : "${S3_PREFIX:?s3_bucket_prefix vazio}"
           fi
 
+          if [[ -n "${AWS_ENDPOINT_INPUT}" ]]; then
+            echo "AWS_ENDPOINT_URL=${AWS_ENDPOINT_INPUT}" >> "$GITHUB_ENV"
+            echo "::notice::Usando endpoint AWS customizado: ${AWS_ENDPOINT_INPUT}"
+          fi
+
       - name: Auth to Google Cloud
         id: gcp_auth
         uses: google-github-actions/auth@v3
@@ -193,6 +194,7 @@ jobs:
           access_token_lifetime: 3600s
 
       - name: Setup gcloud
+        if: ${{ inputs.deploy_type_zip }}
         uses: google-github-actions/setup-gcloud@v3
 
       - name: Auth to AWS
@@ -201,11 +203,28 @@ jobs:
           role-to-assume: ${{ inputs.aws_role_arn != '' && inputs.aws_role_arn || vars.AWS_ROLE_ARN }}
           aws-region: ${{ inputs.lambda_region }}
 
-      - name: Check Tools 🧰
+      - name: Check Tools & Lambda PackageType 🧰
+        env:
+          DEPLOY_IMAGE: ${{ inputs.deploy_type_image }}
+          FUNCTION_NAME: ${{ inputs.lambda_name }}-${{ inputs.lambda_env }}
+          REGION: ${{ inputs.lambda_region }}
         run: |
           set -euo pipefail
           command -v aws >/dev/null 2>&1 || { echo "::error::AWS CLI não está instalado no runner"; exit 1; }
           aws sts get-caller-identity
+
+          EXPECTED_TYPE="Zip"
+          [[ "${DEPLOY_IMAGE}" == "true" ]] && EXPECTED_TYPE="Image"
+
+          CURRENT_TYPE="$(aws lambda get-function-configuration \
+            --function-name "${FUNCTION_NAME}" \
+            --region "${REGION}" \
+            --query 'PackageType' --output text)"
+
+          if [[ "${CURRENT_TYPE}" != "${EXPECTED_TYPE}" ]]; then
+            echo "::error::Função '${FUNCTION_NAME}' é do tipo '${CURRENT_TYPE}', mas o workflow está configurado para '${EXPECTED_TYPE}'."
+            exit 1
+          fi
 
       - name: Install Skopeo 🧰
         if: ${{ inputs.deploy_type_image }}
@@ -242,12 +261,21 @@ jobs:
           DIGEST="${IMAGE_BY_DIGEST##*@}"
 
           ACCOUNT_ID="$(aws sts get-caller-identity --query Account --output text)"
-          ECR_HOST="${ACCOUNT_ID}.dkr.ecr.${REGION}.amazonaws.com"
-          ECR_URI="${ECR_HOST}/${ECR_REPOSITORY}"
+          ECR_URI="$(aws ecr describe-repositories \
+            --repository-names "${ECR_REPOSITORY}" --region "${REGION}" \
+            --query 'repositories[0].repositoryUri' --output text 2>/dev/null || true)"
 
-          if ! aws ecr describe-repositories --repository-names "${ECR_REPOSITORY}" --region "${REGION}" >/dev/null 2>&1; then
+          if [[ -z "${ECR_URI}" || "${ECR_URI}" == "None" ]]; then
             echo "::error::Repositório ECR '${ECR_REPOSITORY}' não existe em ${REGION} (conta ${ACCOUNT_ID})."
             exit 1
+          fi
+          ECR_HOST="${ECR_URI%%/*}"
+
+          TLS_LOGIN_FLAG=()
+          TLS_COPY_FLAG=()
+          if [[ -n "${AWS_ENDPOINT_URL:-}" ]]; then
+            TLS_LOGIN_FLAG=(--tls-verify=false)
+            TLS_COPY_FLAG=(--dest-tls-verify=false)
           fi
 
           current_digest() {
@@ -260,9 +288,9 @@ jobs:
             echo "::notice::ECR já possui ${ECR_REPOSITORY}:${IMAGE_TAG} com o digest ${DIGEST}. Cópia ignorada."
           else
             printf '%s' "${GCP_TOKEN}" | "${SKOPEO}" login --authfile "${AUTHFILE}" -u oauth2accesstoken --password-stdin "${SRC_HOST}"
-            aws ecr get-login-password --region "${REGION}" | "${SKOPEO}" login --authfile "${AUTHFILE}" -u AWS --password-stdin "${ECR_HOST}"
+            aws ecr get-login-password --region "${REGION}" | "${SKOPEO}" login "${TLS_LOGIN_FLAG[@]}" --authfile "${AUTHFILE}" -u AWS --password-stdin "${ECR_HOST}"
 
-            "${SKOPEO}" copy --authfile "${AUTHFILE}" \
+            "${SKOPEO}" copy "${TLS_COPY_FLAG[@]}" --authfile "${AUTHFILE}" \
               "docker://${IMAGE_BY_DIGEST}" \
               "docker://${ECR_URI}:${IMAGE_TAG}"
           fi
@@ -398,6 +426,9 @@ jobs:
           {
             echo "## Deploy Lambda ⛵"
             echo "- ambiente: \`${ENV_NAME}\`"
+            if [[ -n "${AWS_ENDPOINT_URL:-}" ]]; then
+              echo "- endpoint: \`${AWS_ENDPOINT_URL}\`"
+            fi
             echo "- função: \`${FUNCTION_NAME}\` (\`${REGION}\`)"
             echo "- artefato: \`${ARTIFACT}\`"
             echo "- versão publicada: \`${VERSION}\`"
