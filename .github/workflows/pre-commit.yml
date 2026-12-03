@@ -1,4 +1,3 @@
-
 name: Pre Commit Hooks 🧰
 
 on:
@@ -174,11 +173,27 @@ jobs:
           java-version: ${{ inputs.java-version }}
 
       # -------------------------------------------------------
+      # NEW: make /bin/sh behave like bash
+      # Some app postinstall scripts use bash-only syntax
+      # (e.g. `source venv/bin/activate`) through cross-env-shell,
+      # which spawns /bin/sh (dash on Ubuntu).
+      # -------------------------------------------------------
+      - name: Use bash as /bin/sh for npm scripts 🐚
+        if: steps.detect.outputs.is_node == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo ln -sf /bin/bash /bin/sh
+          ls -l /bin/sh
+
+      # -------------------------------------------------------
       # Node dependencies
       # -------------------------------------------------------
       - name: Install Node dependencies 📦
         if: steps.detect.outputs.is_node == 'true'
         shell: bash
+        env:
+          npm_config_script_shell: /bin/bash
         run: |
           set -euo pipefail
 
@@ -196,6 +211,23 @@ jobs:
               echo "No Node lockfile found. Skipping install."
               ;;
           esac
+
+      # -------------------------------------------------------
+      # NEW (optional): the app's postinstall may skip
+      # `pip install` because of the `||` in its command.
+      # Installs the Python deps into the venv it created.
+      # -------------------------------------------------------
+      - name: Install Python deps from postinstall venv 🐍
+        if: steps.detect.outputs.is_node == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          if [[ -x venv/bin/pip && -f requirements.txt ]]; then
+            venv/bin/pip install -r requirements.txt
+          else
+            echo "No venv/requirements.txt found. Skipping."
+          fi
 
       # -------------------------------------------------------
       # Java wrappers and diagnostics
