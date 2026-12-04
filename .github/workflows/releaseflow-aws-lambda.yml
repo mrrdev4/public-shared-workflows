@@ -537,7 +537,7 @@ jobs:
         needs.build.result == 'success'
       }}
     secrets: inherit # pragma: allowlist secret
-    uses: mrrdev4/public-shared-workflows/.github/workflows/deploy-aws-lambda.yml@feature/aws-lambda
+    uses: mrrdev4/public-shared-workflows/.github/workflows/deploy-aws-lambda-mock.yml@feature/aws-lambda
     with:
       runs_on: ${{ inputs.runs_on_floci }}
       environment: ${{ inputs.environment_dev }}
@@ -868,7 +868,7 @@ jobs:
         needs.resolve_artifact.result == 'success'
       }}
     secrets: inherit # pragma: allowlist secret
-    uses: mrrdev4/public-shared-workflows/.github/workflows/deploy-aws-lambda.yml@feature/aws-lambda
+    uses: mrrdev4/public-shared-workflows/.github/workflows/deploy-aws-lambda-mock.yml@feature/aws-lambda
     with:
       runs_on: ${{ inputs.runs_on_floci }}
       environment: ${{ inputs.environment_ti }}
@@ -911,7 +911,7 @@ jobs:
         )
       }}
     secrets: inherit # pragma: allowlist secret
-    uses: mrrdev4/public-shared-workflows/.github/workflows/deploy-aws-lambda.yml@feature/aws-lambda
+    uses: mrrdev4/public-shared-workflows/.github/workflows/deploy-aws-lambda-mock.yml@feature/aws-lambda
     with:
       runs_on: ${{ inputs.runs_on_floci }}
       environment: ${{ inputs.environment_trg }}
@@ -1193,7 +1193,7 @@ jobs:
         needs.retag_release_artifact.outputs.release_version != ''
       }}
     secrets: inherit # pragma: allowlist secret
-    uses: mrrdev4/public-shared-workflows/.github/workflows/deploy-aws-lambda.yml@feature/aws-lambda
+    uses: mrrdev4/public-shared-workflows/.github/workflows/deploy-aws-lambda-mock.yml@feature/aws-lambda
     with:
       runs_on: ${{ inputs.runs_on_floci }}
       environment: ${{ inputs.environment_prd }}
@@ -1237,7 +1237,7 @@ jobs:
         )
       }}
     secrets: inherit # pragma: allowlist secret
-    uses: mrrdev4/public-shared-workflows/.github/workflows/deploy-aws-lambda.yml@feature/aws-lambda
+    uses: mrrdev4/public-shared-workflows/.github/workflows/deploy-aws-lambda-mock.yml@feature/aws-lambda
     with:
       runs_on: ${{ inputs.runs_on }}
       environment: ${{ inputs.environment_dr }}
