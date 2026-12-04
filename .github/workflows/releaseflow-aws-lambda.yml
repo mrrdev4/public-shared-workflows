@@ -48,13 +48,13 @@ on:
         description: "Runner padrão para jobs de controle/build/deploy"
         type: string
         required: false
-        default: '["self-hosted","dev"]'
+        default: '["ubuntu-latest"]'
 
-      runs_on_build:
+      runs_on_floci:
         description: "Runner padrão para jobs de controle/build/deploy"
         type: string
         required: false
-        default: '["ubuntu-latest"]'
+        default: '["self-hosted","floci"]'
 
       main_branch:
         type: string
@@ -497,7 +497,7 @@ jobs:
     secrets: inherit # pragma: allowlist secret
     uses: mrrdev4/public-shared-workflows/.github/workflows/build-aws-lambda.yml@feature/aws-lambda
     with:
-      runs_on: ${{ inputs.runs_on_build }}
+      runs_on: ${{ inputs.runs_on }}
       deploy_type_image: ${{ inputs.deploy_type_image }}
       deploy_type_zip: ${{ inputs.deploy_type_zip }}
       dockerfile: ${{ inputs.dockerfile }}
@@ -539,7 +539,7 @@ jobs:
     secrets: inherit # pragma: allowlist secret
     uses: mrrdev4/public-shared-workflows/.github/workflows/deploy-aws-lambda.yml@feature/aws-lambda
     with:
-      runs_on: ${{ inputs.runs_on }}
+      runs_on: ${{ inputs.runs_on_floci }}
       environment: ${{ inputs.environment_dev }}
       aws_endpoint_url: ${{ inputs.aws_endpoint_url }}
       lambda_name: ${{ inputs.lambda_name }}
@@ -569,7 +569,7 @@ jobs:
     name: Resolve Artifact 🧾
     needs: [ctx]
     if: ${{ needs.ctx.outputs.should_run_release_promotion == 'true' || needs.ctx.outputs.should_run_release_please_publish == 'true' }}
-    runs-on: ${{ fromJson(inputs.runs_on_build) }}
+    runs-on: ${{ fromJson(inputs.runs_on) }}
     permissions:
       contents: read
       pull-requests: read
@@ -870,7 +870,7 @@ jobs:
     secrets: inherit # pragma: allowlist secret
     uses: mrrdev4/public-shared-workflows/.github/workflows/deploy-aws-lambda.yml@feature/aws-lambda
     with:
-      runs_on: ${{ inputs.runs_on }}
+      runs_on: ${{ inputs.runs_on_floci }}
       environment: ${{ inputs.environment_ti }}
       aws_endpoint_url: ${{ inputs.aws_endpoint_url }}
       lambda_name: ${{ inputs.lambda_name }}
@@ -913,7 +913,7 @@ jobs:
     secrets: inherit # pragma: allowlist secret
     uses: mrrdev4/public-shared-workflows/.github/workflows/deploy-aws-lambda.yml@feature/aws-lambda
     with:
-      runs_on: ${{ inputs.runs_on }}
+      runs_on: ${{ inputs.runs_on_floci }}
       environment: ${{ inputs.environment_trg }}
       aws_endpoint_url: ${{ inputs.aws_endpoint_url }}
       lambda_name: ${{ inputs.lambda_name }}
@@ -1195,7 +1195,7 @@ jobs:
     secrets: inherit # pragma: allowlist secret
     uses: mrrdev4/public-shared-workflows/.github/workflows/deploy-aws-lambda.yml@feature/aws-lambda
     with:
-      runs_on: ${{ inputs.runs_on }}
+      runs_on: ${{ inputs.runs_on_floci }}
       environment: ${{ inputs.environment_prd }}
       aws_endpoint_url: ${{ inputs.aws_endpoint_url }}
       lambda_name: ${{ inputs.lambda_name }}
