@@ -50,6 +50,12 @@ on:
         required: false
         default: '["self-hosted","dev"]'
 
+      runs_on_build:
+        description: "Runner padrão para jobs de controle/build/deploy"
+        type: string
+        required: false
+        default: '["ubuntu-latest"]'
+
       main_branch:
         type: string
         required: false
@@ -491,7 +497,7 @@ jobs:
     secrets: inherit # pragma: allowlist secret
     uses: mrrdev4/public-shared-workflows/.github/workflows/build-aws-lambda.yml@feature/aws-lambda
     with:
-      runs_on: ${{ inputs.runs_on }}
+      runs_on: ${{ inputs.runs_on_build }}
       deploy_type_image: ${{ inputs.deploy_type_image }}
       deploy_type_zip: ${{ inputs.deploy_type_zip }}
       dockerfile: ${{ inputs.dockerfile }}
@@ -563,7 +569,7 @@ jobs:
     name: Resolve Artifact 🧾
     needs: [ctx]
     if: ${{ needs.ctx.outputs.should_run_release_promotion == 'true' || needs.ctx.outputs.should_run_release_please_publish == 'true' }}
-    runs-on: ${{ fromJson(inputs.runs_on) }}
+    runs-on: ${{ fromJson(inputs.runs_on_build) }}
     permissions:
       contents: read
       pull-requests: read
