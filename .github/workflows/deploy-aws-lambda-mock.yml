@@ -1,0 +1,436 @@
+name: Deploy AWS Lambda ⛵
+
+on:
+  workflow_call:
+    outputs:
+      lambda_version:
+        description: "Versão da Lambda publicada neste deploy"
+        value: ${{ jobs.deploy.outputs.lambda_version }}
+
+    inputs:
+      runs_on:
+        type: string
+        required: false
+        default: '["self-hosted","dev"]'
+
+      environment:
+        description: "GitHub Environment (aprovações e vars do ambiente, ex.: AWS_ROLE_ARN)"
+        type: string
+        required: true
+
+      lambda_name:
+        description: "Nome base. Função final: <lambda_name>-<lambda_env>"
+        type: string
+        required: true
+      lambda_env:
+        type: string
+        required: true
+      lambda_region:
+        type: string
+        required: true
+      lambda_alias:
+        type: string
+        required: false
+        default: "latest"
+      update_alias:
+        type: boolean
+        required: false
+        default: true
+
+      aws_role_arn:
+        description: "Role OIDC a assumir. Vazio => vars.AWS_ROLE_ARN (defina por GitHub Environment)"
+        type: string
+        required: false
+        default: ""
+      aws_endpoint_url:
+        description: "Endpoint customizado (ex.: Floci local). Vazio => AWS real"
+        type: string
+        required: false
+        default: ""
+
+      deploy_type_image:
+        type: boolean
+        required: false
+        default: true
+      deploy_type_zip:
+        type: boolean
+        required: false
+        default: false
+
+      # ---- Imagem (origem: GAR; destino: ECR da região da Lambda) ----
+      image_by_digest:
+        description: "Imagem de origem no GAR, por digest (host/projeto/repo/app@sha256:...)"
+        type: string
+        required: false
+        default: ""
+      image_tag:
+        description: "Tag aplicada no ECR (o deploy em si usa o digest)"
+        type: string
+        required: false
+        default: ""
+      ecr_repository:
+        description: "Nome do repositório ECR (precisa existir na região)"
+        type: string
+        required: false
+        default: ""
+
+      # ---- Zip (origem: GAR generic; destino: S3 da região da Lambda) ----
+      zip_package:
+        type: string
+        required: false
+        default: ""
+      zip_version:
+        type: string
+        required: false
+        default: ""
+      zip_sha256:
+        type: string
+        required: false
+        default: ""
+      zip_repo:
+        type: string
+        required: false
+        default: ""
+      zip_location:
+        type: string
+        required: false
+        default: ""
+      zip_project:
+        type: string
+        required: false
+        default: ""
+      s3_bucket_prefix:
+        description: "Bucket final: <prefixo>-<lambda_env> (mesmo padrão do GitLab)"
+        type: string
+        required: false
+        default: ""
+
+      gcp_workload_identity_provider:
+        description: "WIF provider. Vazio => vars.GCP_WIF_PROVIDER"
+        type: string
+        required: false
+        default: ""
+      gcp_service_account:
+        description: "Service Account via WIF. Vazio => vars.GCP_SERVICE_ACCOUNT"
+        type: string
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+  id-token: write
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  deploy:
+    name: Deploy ${{ inputs.lambda_name }}-${{ inputs.lambda_env }} ⛵
+    runs-on: ${{ fromJson(inputs.runs_on) }}
+    environment: ${{ inputs.environment }}
+    concurrency:
+      group: deploy-lambda-${{ inputs.lambda_name }}-${{ inputs.lambda_env }}
+      cancel-in-progress: false
+    outputs:
+      lambda_version: ${{ steps.final.outputs.version }}
+    steps:
+      - name: Validate Inputs & Configure Endpoint ✅
+        env:
+          AWS_ENDPOINT_INPUT: ${{ inputs.aws_endpoint_url }}
+          DEPLOY_IMAGE: ${{ inputs.deploy_type_image }}
+          DEPLOY_ZIP: ${{ inputs.deploy_type_zip }}
+          IMAGE_BY_DIGEST: ${{ inputs.image_by_digest }}
+          IMAGE_TAG: ${{ inputs.image_tag }}
+          ECR_REPOSITORY: ${{ inputs.ecr_repository }}
+          ZIP_PACKAGE: ${{ inputs.zip_package }}
+          ZIP_VERSION: ${{ inputs.zip_version }}
+          ZIP_SHA256: ${{ inputs.zip_sha256 }}
+          ZIP_REPO: ${{ inputs.zip_repo }}
+          ZIP_LOCATION: ${{ inputs.zip_location }}
+          ZIP_PROJECT: ${{ inputs.zip_project }}
+          S3_PREFIX: ${{ inputs.s3_bucket_prefix }}
+        run: |
+          set -euo pipefail
+
+          if [[ "${DEPLOY_IMAGE}" == "true" && "${DEPLOY_ZIP}" == "true" ]]; then
+            echo "::error::Uma função Lambda aceita apenas um tipo de pacote. Use deploy_type_image OU deploy_type_zip."
+            exit 1
+          fi
+          if [[ "${DEPLOY_IMAGE}" != "true" && "${DEPLOY_ZIP}" != "true" ]]; then
+            echo "::error::Habilite deploy_type_image ou deploy_type_zip."
+            exit 1
+          fi
+
+          # if [[ "${DEPLOY_IMAGE}" == "true" ]]; then
+          #   : "${IMAGE_BY_DIGEST:?image_by_digest vazio}"
+          #   : "${IMAGE_TAG:?image_tag vazio}"
+          #   : "${ECR_REPOSITORY:?ecr_repository vazio}"
+          #   [[ "${IMAGE_BY_DIGEST}" == *@sha256:* ]] || { echo "::error::image_by_digest precisa estar no formato repo@sha256:..."; exit 1; }
+          # fi
+
+          # if [[ "${DEPLOY_ZIP}" == "true" ]]; then
+          #   : "${ZIP_PACKAGE:?zip_package vazio}"
+          #   : "${ZIP_VERSION:?zip_version vazio}"
+          #   : "${ZIP_SHA256:?zip_sha256 vazio}"
+          #   : "${ZIP_REPO:?zip_repo vazio}"
+          #   : "${ZIP_LOCATION:?zip_location vazio}"
+          #   : "${ZIP_PROJECT:?zip_project vazio}"
+          #   : "${S3_PREFIX:?s3_bucket_prefix vazio}"
+          # fi
+
+          if [[ -n "${AWS_ENDPOINT_INPUT}" ]]; then
+            echo "AWS_ENDPOINT_URL=${AWS_ENDPOINT_INPUT}" >> "$GITHUB_ENV"
+            echo "::notice::Usando endpoint AWS customizado: ${AWS_ENDPOINT_INPUT}"
+          fi
+
+      - name: Auth to Google Cloud
+        id: gcp_auth
+        uses: google-github-actions/auth@v3
+        with:
+          workload_identity_provider: ${{ inputs.gcp_workload_identity_provider != '' && inputs.gcp_workload_identity_provider || vars.GCP_WIF_PROVIDER }}
+          service_account: ${{ inputs.gcp_service_account != '' && inputs.gcp_service_account || vars.GCP_SERVICE_ACCOUNT }}
+          token_format: access_token
+          access_token_lifetime: 3600s
+
+      - name: Setup gcloud
+        if: ${{ inputs.deploy_type_zip }}
+        uses: google-github-actions/setup-gcloud@v3
+
+      - name: Auth to AWS
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ inputs.aws_role_arn != '' && inputs.aws_role_arn || vars.AWS_ROLE_ARN }}
+          aws-region: ${{ inputs.lambda_region }}
+
+      - name: Check Tools & Lambda PackageType 🧰
+        env:
+          DEPLOY_IMAGE: ${{ inputs.deploy_type_image }}
+          FUNCTION_NAME: ${{ inputs.lambda_name }}-${{ inputs.lambda_env }}
+          REGION: ${{ inputs.lambda_region }}
+        run: |
+          set -euo pipefail
+          command -v aws >/dev/null 2>&1 || { echo "::error::AWS CLI não está instalado no runner"; exit 1; }
+          aws sts get-caller-identity
+
+          EXPECTED_TYPE="Zip"
+          [[ "${DEPLOY_IMAGE}" == "true" ]] && EXPECTED_TYPE="Image"
+
+          CURRENT_TYPE="$(aws lambda get-function-configuration \
+            --function-name "${FUNCTION_NAME}" \
+            --region "${REGION}" \
+            --query 'PackageType' --output text)"
+
+          if [[ "${CURRENT_TYPE}" != "${EXPECTED_TYPE}" ]]; then
+            echo "::error::Função '${FUNCTION_NAME}' é do tipo '${CURRENT_TYPE}', mas o workflow está configurado para '${EXPECTED_TYPE}'."
+            exit 1
+          fi
+
+      - name: Install Skopeo 🧰
+        if: ${{ inputs.deploy_type_image }}
+        run: |
+          set -euo pipefail
+          VERSION="v1.21.0"
+          SKOPEO_BIN="${RUNNER_TEMP}/skopeo"
+          curl -fsSL -o "${SKOPEO_BIN}" \
+            "https://github.com/lework/skopeo-binary/releases/download/${VERSION}/skopeo-linux-amd64"
+          chmod +x "${SKOPEO_BIN}"
+
+      # ------------------------------------------------------------
+      # IMAGEM: GAR -> ECR (mesmo digest) -> Lambda
+      # ------------------------------------------------------------
+      - name: Mirror GAR → ECR & Update Lambda (image) 🐳
+        id: image
+        if: ${{ inputs.deploy_type_image }}
+        env:
+          GCP_TOKEN: ${{ steps.gcp_auth.outputs.access_token }}
+          IMAGE_BY_DIGEST: ${{ inputs.image_by_digest }}
+          IMAGE_TAG: ${{ inputs.image_tag }}
+          ECR_REPOSITORY: ${{ inputs.ecr_repository }}
+          REGION: ${{ inputs.lambda_region }}
+          FUNCTION_NAME: ${{ inputs.lambda_name }}-${{ inputs.lambda_env }}
+        run: |
+          set -euo pipefail
+
+          SKOPEO="${RUNNER_TEMP}/skopeo"
+          AUTHFILE="${RUNNER_TEMP}/auth.json"
+          trap 'rm -f "${AUTHFILE}"' EXIT
+          rm -f "${AUTHFILE}"
+
+          SRC_HOST="${IMAGE_BY_DIGEST%%/*}"
+          DIGEST="${IMAGE_BY_DIGEST##*@}"
+
+          ACCOUNT_ID="$(aws sts get-caller-identity --query Account --output text)"
+          ECR_URI="$(aws ecr describe-repositories \
+            --repository-names "${ECR_REPOSITORY}" --region "${REGION}" \
+            --query 'repositories[0].repositoryUri' --output text 2>/dev/null || true)"
+
+          if [[ -z "${ECR_URI}" || "${ECR_URI}" == "None" ]]; then
+            echo "::error::Repositório ECR '${ECR_REPOSITORY}' não existe em ${REGION} (conta ${ACCOUNT_ID})."
+            exit 1
+          fi
+          ECR_HOST="${ECR_URI%%/*}"
+
+          TLS_LOGIN_FLAG=()
+          TLS_COPY_FLAG=()
+          if [[ -n "${AWS_ENDPOINT_URL:-}" ]]; then
+            TLS_LOGIN_FLAG=(--tls-verify=false)
+            TLS_COPY_FLAG=(--dest-tls-verify=false)
+          fi
+
+          current_digest() {
+            aws ecr describe-images --repository-name "${ECR_REPOSITORY}" \
+              --image-ids imageTag="${IMAGE_TAG}" --region "${REGION}" \
+              --query 'imageDetails[0].imageDigest' --output text 2>/dev/null || true
+          }
+
+          if [[ "$(current_digest)" == "${DIGEST}" ]]; then
+            echo "::notice::ECR já possui ${ECR_REPOSITORY}:${IMAGE_TAG} com o digest ${DIGEST}. Cópia ignorada."
+          else
+            printf '%s' "${GCP_TOKEN}" | "${SKOPEO}" login --authfile "${AUTHFILE}" -u oauth2accesstoken --password-stdin "${SRC_HOST}"
+            aws ecr get-login-password --region "${REGION}" | "${SKOPEO}" login "${TLS_LOGIN_FLAG[@]}" --authfile "${AUTHFILE}" -u AWS --password-stdin "${ECR_HOST}"
+
+            "${SKOPEO}" --insecure-policy copy "${TLS_COPY_FLAG[@]}" --authfile "${AUTHFILE}" \
+              "docker://${IMAGE_BY_DIGEST}" \
+              "docker://${ECR_URI}:${IMAGE_TAG}"
+          fi
+
+          FINAL_DIGEST="$(current_digest)"
+          if [[ "${FINAL_DIGEST}" != "${DIGEST}" ]]; then
+            echo "::error::Digest divergente no ECR! Esperado: ${DIGEST}, obtido: ${FINAL_DIGEST}"
+            exit 1
+          fi
+
+          echo "Atualizando ${FUNCTION_NAME} para ${ECR_URI}@${DIGEST} ..."
+          VERSION="$(aws lambda update-function-code \
+            --function-name "${FUNCTION_NAME}" \
+            --image-uri "${ECR_URI}@${DIGEST}" \
+            --publish \
+            --region "${REGION}" \
+            --query Version --output text)"
+
+          aws lambda wait function-updated --function-name "${FUNCTION_NAME}" --region "${REGION}"
+
+          RESOLVED="$(aws lambda get-function --function-name "${FUNCTION_NAME}" --qualifier "${VERSION}" \
+            --region "${REGION}" --query 'Code.ResolvedImageUri' --output text 2>/dev/null || true)"
+          if [[ -n "${RESOLVED}" && "${RESOLVED}" != "None" && "${RESOLVED}" != *"${DIGEST}" ]]; then
+            echo "::error::A Lambda resolveu outra imagem: ${RESOLVED} (esperado digest ${DIGEST})"
+            exit 1
+          fi
+
+          {
+            echo "version=${VERSION}"
+            echo "artifact=${ECR_URI}@${DIGEST}"
+          } >> "$GITHUB_OUTPUT"
+
+      # ------------------------------------------------------------
+      # ZIP: GAR generic -> S3 -> Lambda
+      # ------------------------------------------------------------
+      - name: Download Zip, Upload S3 & Update Lambda (zip) 🗜️
+        id: zip
+        if: ${{ inputs.deploy_type_zip }}
+        env:
+          ZIP_PACKAGE: ${{ inputs.zip_package }}
+          ZIP_VERSION: ${{ inputs.zip_version }}
+          ZIP_SHA256: ${{ inputs.zip_sha256 }}
+          ZIP_REPO: ${{ inputs.zip_repo }}
+          ZIP_LOCATION: ${{ inputs.zip_location }}
+          ZIP_PROJECT: ${{ inputs.zip_project }}
+          S3_PREFIX: ${{ inputs.s3_bucket_prefix }}
+          LAMBDA_NAME: ${{ inputs.lambda_name }}
+          LAMBDA_ENV: ${{ inputs.lambda_env }}
+          REGION: ${{ inputs.lambda_region }}
+          FUNCTION_NAME: ${{ inputs.lambda_name }}-${{ inputs.lambda_env }}
+        run: |
+          set -euo pipefail
+
+          ZIP_NAME="${ZIP_PACKAGE}-${ZIP_VERSION}.zip"
+          WORK="${RUNNER_TEMP}/deploy-zip"
+          rm -rf "${WORK}"; mkdir -p "${WORK}"
+
+          gcloud artifacts generic download \
+            --destination="${WORK}" --name="${ZIP_NAME}" \
+            --package="${ZIP_PACKAGE}" --version="${ZIP_VERSION}" \
+            --repository="${ZIP_REPO}" --location="${ZIP_LOCATION}" --project="${ZIP_PROJECT}"
+
+          ACTUAL="$(sha256sum "${WORK}/${ZIP_NAME}" | cut -d' ' -f1)"
+          if [[ "${ACTUAL}" != "${ZIP_SHA256}" ]]; then
+            echo "::error::Checksum mismatch! Esperado: ${ZIP_SHA256}, obtido: ${ACTUAL}"
+            exit 1
+          fi
+
+          BUCKET="${S3_PREFIX}-${LAMBDA_ENV}"
+          KEY="${LAMBDA_NAME}/${ZIP_VERSION}.zip"
+
+          echo "Enviando para s3://${BUCKET}/${KEY} ..."
+          aws s3 cp "${WORK}/${ZIP_NAME}" "s3://${BUCKET}/${KEY}" --region "${REGION}"
+
+          echo "Atualizando ${FUNCTION_NAME} ..."
+          read -r VERSION CODE_SHA < <(aws lambda update-function-code \
+            --function-name "${FUNCTION_NAME}" \
+            --s3-bucket "${BUCKET}" --s3-key "${KEY}" \
+            --publish \
+            --region "${REGION}" \
+            --query '[Version,CodeSha256]' --output text)
+
+          aws lambda wait function-updated --function-name "${FUNCTION_NAME}" --region "${REGION}"
+
+          # CodeSha256 da Lambda = sha256 do zip em base64
+          EXPECTED_B64="$(python3 -c 'import base64,sys; print(base64.b64encode(bytes.fromhex(sys.argv[1])).decode())' "${ZIP_SHA256}")"
+          if [[ "${CODE_SHA}" != "${EXPECTED_B64}" ]]; then
+            echo "::error::CodeSha256 da Lambda (${CODE_SHA}) difere do esperado (${EXPECTED_B64})"
+            exit 1
+          fi
+
+          {
+            echo "version=${VERSION}"
+            echo "artifact=s3://${BUCKET}/${KEY}"
+          } >> "$GITHUB_OUTPUT"
+
+      # ------------------------------------------------------------
+      # Alias + resumo
+      # ------------------------------------------------------------
+      - name: Update Alias & Summary 📝
+        id: final
+        env:
+          IMG_VERSION: ${{ steps.image.outputs.version }}
+          ZIP_VERSION_OUT: ${{ steps.zip.outputs.version }}
+          IMG_ARTIFACT: ${{ steps.image.outputs.artifact }}
+          ZIP_ARTIFACT: ${{ steps.zip.outputs.artifact }}
+          UPDATE_ALIAS: ${{ inputs.update_alias }}
+          ALIAS: ${{ inputs.lambda_alias }}
+          REGION: ${{ inputs.lambda_region }}
+          FUNCTION_NAME: ${{ inputs.lambda_name }}-${{ inputs.lambda_env }}
+          ENV_NAME: ${{ inputs.environment }}
+        run: |
+          set -euo pipefail
+
+          VERSION="${IMG_VERSION:-${ZIP_VERSION_OUT}}"
+          ARTIFACT="${IMG_ARTIFACT:-${ZIP_ARTIFACT}}"
+          : "${VERSION:?versão da Lambda não resolvida}"
+
+          if [[ "${UPDATE_ALIAS}" == "true" ]]; then
+            if OUT="$(aws lambda update-alias --function-name "${FUNCTION_NAME}" \
+                --name "${ALIAS}" --function-version "${VERSION}" --region "${REGION}" 2>&1)"; then
+              echo "Alias '${ALIAS}' -> versão ${VERSION}"
+            elif grep -q 'ResourceNotFoundException' <<<"${OUT}"; then
+              echo "::warning::Alias '${ALIAS}' não existe em ${FUNCTION_NAME}. Atualização de alias ignorada."
+            else
+              echo "${OUT}" >&2
+              exit 1
+            fi
+          fi
+
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+
+          {
+            echo "## Deploy Lambda ⛵"
+            echo "- ambiente: \`${ENV_NAME}\`"
+            if [[ -n "${AWS_ENDPOINT_URL:-}" ]]; then
+              echo "- endpoint: \`${AWS_ENDPOINT_URL}\`"
+            fi
+            echo "- função: \`${FUNCTION_NAME}\` (\`${REGION}\`)"
+            echo "- artefato: \`${ARTIFACT}\`"
+            echo "- versão publicada: \`${VERSION}\`"
+            echo "- alias: \`${ALIAS}\` (update_alias=${UPDATE_ALIAS})"
+          } >> "$GITHUB_STEP_SUMMARY"
